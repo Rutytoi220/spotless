@@ -1,0 +1,14 @@
+{
+  "mcp": {
+    "spotless": {
+      "type": "local",
+      "command": ["spotless", "serve-mcp"],
+      "environment": {
+        "SPOTLESS_PLUGINS": "arms,latent",
+        "SPOTLESS_TIER": "2b",
+        "SPOTLESS_DRY_RUN": "1"
+      },
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "spotless"
+version = "0.1.0"
+description = "Thin plug-and-play host, CLI, warm daemon, and MCP server for spotless-arms and spotless-latent-engine."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Rutytoi220" }]
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp[cli]>=1.2.0"]
+arms = ["numpy>=1.24", "pillow>=10.0"]
+latent = []
+all = ["mcp[cli]>=1.2.0", "numpy>=1.24", "pillow>=10.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+spotless = "spotless.cli:main"
+
+[project.entry-points."spotless.plugins"]
+arms = "spotless.adapters.arms:create_plugin"
+latent = "spotless.adapters.latent:create_plugin"
+
+[tool.hatch.build.targets.wheel]
+packages = ["spotless"]

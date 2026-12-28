@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "spotless": {
+      "command": "spotless",
+      "args": ["serve-mcp"],
+      "env": {
+        "SPOTLESS_PLUGINS": "arms,latent",
+        "SPOTLESS_TIER": "2b",
+        "SPOTLESS_DRY_RUN": "1"
+      }
+    }
+  }
+}

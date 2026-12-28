@@ -1,0 +1,21 @@
+// OpenCode v2.x MCP config (verified with installed opencode v2.1.3)
+// Note: use "disabled": true to temporarily turn off a server.
+// Env substitution syntax: {env:NAME}
+{
+  "mcp": {
+    "servers": {
+      "spotless": {
+        "type": "local",
+        "command": ["uvx", "--from", "git+https://github.com/Rutytoi220/spotless.git", "spotless", "serve-mcp"],
+        "environment": {
+          "SPOTLESS_PLUGINS": "arms,latent",
+          "SPOTLESS_TIER": "2b",
+          "SPOTLESS_DRY_RUN": "1",
+          "SPOTLESS_ARMS_PATH": "{env:HOME}/Projects/spotless-arms",
+          "SPOTLESS_LATENT_PATH": "{env:HOME}/Projects/spotless-latent-engine"
+        },
+        "codemode": false
+      }
+    }
+  }
+}
