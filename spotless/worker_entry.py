@@ -100,12 +100,24 @@ class SpotlessWorker:
     def _ensure_grounder(self) -> Any:
         if self._grounder is None:
             import torch
-            from spotless_arms.models.equivariant_grounder_v4 import SpatialCrossAttnDualGrounder
+            from spotless_arms.models.equivariant_grounder_v6 import SpatialCrossAttnPosBiasGrounder
 
             self._ensure_model()
-            self._grounder = SpatialCrossAttnDualGrounder(
-                d_model=self._d_model, ch=64, embed_dim=128, num_heads=4, padding_mode="replicate"
-            ).to("cuda:0", dtype=torch.float32).eval()
+            ckpt_path = os.environ.get("SPOTLESS_MOTOR_CKPT", "")
+            if ckpt_path and Path(ckpt_path).is_file():
+                ck = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+                self._grounder = SpatialCrossAttnPosBiasGrounder(
+                    d_model=int(ck["d_model"]),
+                    ch=int(ck["ch"]),
+                    embed_dim=int(ck["embed_dim"]),
+                    num_heads=4,
+                    padding_mode="replicate",
+                ).to("cuda:0", dtype=torch.float32).eval()
+                self._grounder.load_state_dict(ck["state_dict"])
+            else:
+                self._grounder = SpatialCrossAttnPosBiasGrounder(
+                    d_model=self._d_model, ch=64, embed_dim=128, num_heads=4, padding_mode="replicate"
+                ).to("cuda:0", dtype=torch.float32).eval()
         return self._grounder
 
     def _ensure_temporal_cell(self) -> Any:
@@ -239,7 +251,10 @@ class SpotlessWorker:
             embed = _get_embed_tokens(self._model)
 
             # Use a compact 640x400 capture or synthetic frame for fast grounding
+            t_cap0 = time.perf_counter()
             cap = self.cmd_capture({})
+            t_cap_ms = (time.perf_counter() - t_cap0) * 1000.0
+            t_pre0 = time.perf_counter()
             eyes = self._ensure_eyes()
             lf = eyes.latest_full_frame()
             arr_frame = None
@@ -248,24 +263,51 @@ class SpotlessWorker:
             elif hasattr(lf, "shape"):
                 arr_frame = lf
             if arr_frame is not None:
-                img = Image.fromarray(arr_frame).resize((640, 400))
-                full_w, full_h = float(arr_frame.shape[1]), float(arr_frame.shape[0])
+                fh, fw = arr_frame.shape[:2]
+                full_w, full_h = float(fw), float(fh)
+                # Fast strided downsample (~10x faster than PIL Image.fromarray().resize)
+                sy_step = max(1, fh // 400)
+                sx_step = max(1, fw // 640)
+                small = arr_frame[::sy_step, ::sx_step, :][:400, :640, :]
+                arr_f = small.astype("float32") * (1.0 / 255.0)
+                gh, gw = (arr_f.shape[0] // 4) * 4, (arr_f.shape[1] // 4) * 4
+                arr_f = arr_f[:gh, :gw, :]
+                # Subsampled median (0.05 ms vs ~30 ms full-frame sort!)
+                med = __import__("numpy").median(arr_f[::4, ::4, :].reshape(-1, 3), axis=0)
+                delta = arr_f - med[None, None, :]
+                energy = __import__("numpy").linalg.norm(delta, axis=-1)
+                gh4, gw4 = gh // 4, gw // 4
+                d_tiles = delta.reshape(gh4, 4, gw4, 4, 3).transpose(0, 2, 1, 3, 4).reshape(gh4, gw4, 16, 3)
+                e_tiles = energy.reshape(gh4, 4, gw4, 4).transpose(0, 2, 1, 3).reshape(gh4, gw4, 16)
+                np_mod = __import__("numpy")
+                best_idx = np_mod.argmax(e_tiles, axis=-1)
+                gi, gj = np_mod.indices((gh4, gw4))
+                sal_np = np_mod.concatenate(
+                    [d_tiles[gi, gj, best_idx].transpose(2, 0, 1), e_tiles[gi, gj, best_idx][None, :, :]],
+                    axis=0,
+                ).astype(np_mod.float32)
+                avg_np = d_tiles.mean(axis=2).transpose(2, 0, 1).astype(np_mod.float32)
+                sal = torch.from_numpy(np_mod.ascontiguousarray(sal_np))
+                avg = torch.from_numpy(np_mod.ascontiguousarray(avg_np))
             else:
                 img = Image.new("RGB", (640, 400), (24, 26, 32))
                 full_w, full_h = 1920.0, 1080.0
-
-            sal, avg = build_dual_branch_inputs(img, pool=4)
+                sal, avg = build_dual_branch_inputs(img, pool=4)
+            t_pre_ms = (time.perf_counter() - t_pre0) * 1000.0
+            t_s10 = time.perf_counter()
             ids = self._tokenizer(prompt, return_tensors="pt", truncation=True, max_length=16).input_ids.to("cuda:0")
             with torch.no_grad():
                 ptoks = embed(ids).float()
                 out = net.forward_dict(sal.unsqueeze(0).to("cuda:0"), avg.unsqueeze(0).to("cuda:0"), ptoks)
+            t_s1_ms = (time.perf_counter() - t_s10) * 1000.0
             nx = float(out["argmax_norm"][0, 0].item())
             ny = float(out["argmax_norm"][0, 1].item())
             conf = float(out["probs"].max().item())
             px, py = round(nx * full_w, 1), round(ny * full_h, 1)
             return {
                 "ok": True,
-                "backend": "live_gpu_equivariant_v4",
+                "source": "vision",
+                "backend": "live_gpu_posbias_v6",
                 "target_prompt": prompt,
                 "tier": self.tier,
                 "x": px,
@@ -273,6 +315,11 @@ class SpotlessWorker:
                 "bbox": [max(0.0, px - 12.0), max(0.0, py - 12.0), 24.0, 24.0],
                 "confidence": round(conf, 4),
                 "capture_backend": cap.get("backend", "unknown"),
+                "stage_ms": {
+                    "capture": round(t_cap_ms, 2),
+                    "preprocess": round(t_pre_ms, 2),
+                    "stage1": round(t_s1_ms, 2),
+                },
                 "model_loads": self._model_loads,
                 "vram": self._vram_mb(),
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),

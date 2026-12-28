@@ -37,3 +37,10 @@
 - **SHM warm capture:** `worker_entry.py` now calls `StreamingEyes(...).start()` — warm `capture` dropped **`786.9 ms` (`grim_png`) → `5.31 ms` (`wlr_screencopy_shm`, 148× faster)**.
 - **500-tick live `Qwen3.5-2B` soak:** **`alloc=4233.7 MB`, `res=4352.0 MB`, `peak=4304.5 MB`, `nvsmi=4499 MB`** — **`0.0 MB` drift from tick 50 → 500** (`p50=3.29 ms`, `p95=82.87 ms`, `p99=92.06 ms`, `nvsmi_after=11 MiB`).
 - Fixed `capture_backend` reporting label to use `eyes.backend`.
+
+## v6 Bridge Update (`feat/arms-v6-bridge`)
+- Wired `SpatialCrossAttnPosBiasGrounder` (`SPOTLESS_MOTOR_CKPT`) + `source` + `stage_ms` (`capture` / `preprocess` / `stage1`) in `spotless/worker_entry.py`.
+- Replaced PIL resize + full-frame median sort with fast strided downsample + `::4` median:
+  - **BEFORE:** `44.4 ms` warm (`capture 2.05 ms`, `preprocess 38.27 ms`, `stage1 3.32 ms`)
+  - **AFTER:** **`14.71 ms` best / `16.24 ms` median** (`capture 2.11 ms`, `preprocess 9.07 ms`, `stage1 2.64 ms` — **2.7–3.0× faster, ~61.6 Hz**!)
+- GPU after SIGTERM: **`11 MiB / 8188 MiB` (`0 MiB` leaked)**, dry-run guard `refused=True`.
