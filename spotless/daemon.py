@@ -113,11 +113,7 @@ def run_daemon(config: Optional[SpotlessConfig] = None, stop_flag: Optional[Dict
                 sock_path.unlink()
             except OSError:
                 pass
-        if reg.arms is not None and hasattr(reg.arms, "close"):
-            try:
-                reg.arms.close()  # type: ignore[attr-defined]
-            except Exception:
-                pass
+        reg.close()
 
 
 def daemon_request(socket_path: str, cmd: str, args: Optional[Dict[str, Any]] = None, timeout: float = 5.0) -> Dict[str, Any]:

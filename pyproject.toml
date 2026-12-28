@@ -13,10 +13,10 @@ authors = [{ name = "Rutytoi220" }]
 dependencies = []
 
 [project.optional-dependencies]
-mcp = ["mcp[cli]>=1.2.0"]
+mcp = ["mcp[cli]>=2,<3"]
 arms = ["numpy>=1.24", "pillow>=10.0"]
 latent = []
-all = ["mcp[cli]>=1.2.0", "numpy>=1.24", "pillow>=10.0"]
+all = ["mcp[cli]>=2,<3", "numpy>=1.24", "pillow>=10.0"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]

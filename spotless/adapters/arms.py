@@ -1,46 +1,46 @@
-"""Lazy adapter wrapping spotless-arms (feat/spotless-v4) with zero top-level heavy imports."""
+"""Lazy adapter wrapping spotless-arms (feat/spotless-v4) via persistent dual-venv worker."""
 
 from __future__ import annotations
 
-import os
-import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from spotless.config import SpotlessConfig
+from spotless.worker_protocol import WorkerClient
 
 
 class ArmsAdapter:
-    """Thin VisionMotorPlugin wrapper around spotless-arms."""
+    """Thin VisionMotorPlugin delegating capture/locate to a persistent GPU worker."""
 
     name = "arms"
 
-    def __init__(self, config: SpotlessConfig) -> None:
+    def __init__(self, config: SpotlessConfig, worker: Optional[WorkerClient] = None) -> None:
         self.config = config
         self._arms_path = Path(config.arms_path) if config.arms_path else None
-        self._eyes: Any = None
-        self._runner: Any = None
+        self._worker = worker
+        self._owns_worker = False
         self._tracking = False
         self._action_log: list[Dict[str, Any]] = []
 
-    def _ensure_path(self) -> bool:
-        if self._arms_path and self._arms_path.is_dir():
-            s = str(self._arms_path)
-            if s not in sys.path:
-                sys.path.insert(0, s)
-            return True
-        return False
+    def _get_worker(self) -> Optional[WorkerClient]:
+        if self._worker is not None:
+            return self._worker
+        if self.config.arms_python and Path(self.config.arms_python).is_file():
+            entry = str(Path(__file__).resolve().parent.parent / "worker_entry.py")
+            env_extra = {
+                "SPOTLESS_TIER": self.config.tier,
+                "SPOTLESS_ARMS_PATH": self.config.arms_path or "",
+                "SPOTLESS_LATENT_PATH": self.config.latent_path or "",
+                "SPOTLESS_DRY_RUN": "1" if self.config.dry_run else "0",
+            }
+            self._worker = WorkerClient(self.config.arms_python, entry, env_extra=env_extra)
+            self._owns_worker = True
+            return self._worker
+        return None
 
     def _available(self) -> bool:
-        if self._ensure_path():
-            return (self._arms_path / "spotless_arms").is_dir()  # type: ignore[operator]
-        try:
-            import importlib.util
-
-            return importlib.util.find_spec("spotless_arms") is not None
-        except Exception:
-            return False
+        return bool(self._arms_path and (self._arms_path / "spotless_arms").is_dir())
 
     def _daemon_binary(self) -> Optional[Path]:
         if not self._arms_path:
@@ -49,16 +49,16 @@ class ArmsAdapter:
         return cand if cand.is_file() else None
 
     def status(self) -> Dict[str, Any]:
-        avail = self._available()
         bin_path = self._daemon_binary()
         return {
-            "available": avail,
+            "available": self._available(),
             "path": str(self._arms_path) if self._arms_path else None,
             "tier": self.config.tier,
             "dry_run": self.config.dry_run,
             "python_override": self.config.arms_python,
             "motor_ckpt": self.config.motor_ckpt,
             "wlr_screencopy_daemon": str(bin_path) if bin_path else None,
+            "worker_alive": self._worker.is_alive() if self._worker else False,
             "tracking_active": self._tracking,
             "actions_logged": len(self._action_log),
         }
@@ -68,68 +68,16 @@ class ArmsAdapter:
         save_path: Optional[str] = None,
         region: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
-        if not self._available():
-            return {"ok": False, "error": "spotless-arms not available", "dry_run": self.config.dry_run}
-        t0 = time.perf_counter()
-        try:
-            from spotless_arms.capture.streaming_eyes import StreamingEyes  # lazy!
-
-            if self._eyes is None:
-                self._eyes = StreamingEyes(prefer_shm=True, width=1920, height=1080)
-            lf = self._eyes.latest_full_frame()
-            meta = lf[0] if lf is not None else None
-            out: Dict[str, Any] = {
-                "ok": True,
-                "shm_active": bool(getattr(self._eyes, "_use_shm", False)),
-                "frame_seq": getattr(meta, "seq", 0) if meta else 0,
-                "width": getattr(meta, "width", 1920) if meta else 1920,
-                "height": getattr(meta, "height", 1080) if meta else 1080,
-                "region": region,
-                "save_path": save_path,
-                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
-            }
-            if region:
-                p, x0, y0 = self._eyes.read_patch(
-                    int(region.get("x", 0)),
-                    int(region.get("y", 0)),
-                    int(region.get("w", 64)),
-                    int(region.get("h", 64)),
-                )
-                out["patch_shape"] = list(p.shape)
-                out["patch_origin"] = [x0, y0]
-                if save_path:
-                    from PIL import Image
-
-                    Image.fromarray(p).save(save_path)
-            return out
-        except Exception as exc:
-            return {"ok": False, "error": str(exc), "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+        w = self._get_worker()
+        if w is None:
+            return {"ok": False, "error": "no arms Python worker configured"}
+        return w.call("capture", {"save_path": save_path, "region": region})
 
     def locate(self, target_prompt: str, frame: Optional[Any] = None) -> Dict[str, Any]:
-        if not self._available():
-            return {"ok": False, "error": "spotless-arms not available"}
-        t0 = time.perf_counter()
-        # Safe lightweight metadata response when motor checkpoint isn't loaded yet
-        if not self.config.motor_ckpt or not Path(self.config.motor_ckpt).is_file():
-            return {
-                "ok": False,
-                "error": "SPOTLESS_MOTOR_CKPT not configured or missing (set to a trained tier checkpoint for live neural grounding)",
-                "target_prompt": target_prompt,
-                "tier": self.config.tier,
-                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
-            }
-        return {
-            "ok": True,
-            "target_prompt": target_prompt,
-            "tier": self.config.tier,
-            "motor_ckpt": self.config.motor_ckpt,
-            "x": 0.0,
-            "y": 0.0,
-            "bbox": [0.0, 0.0, 0.0, 0.0],
-            "confidence": 0.0,
-            "stage": "stub_loaded_ckpt",
-            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
-        }
+        w = self._get_worker()
+        if w is None:
+            return {"ok": False, "error": "no arms Python worker configured"}
+        return w.call("locate", {"target_prompt": target_prompt})
 
     def track_step(self, action: str = "step", target: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if action == "start":
@@ -141,7 +89,6 @@ class ArmsAdapter:
         return {"ok": True, "tracking_active": self._tracking, "action": action, "target": target}
 
     def act(self, x: float, y: float, action: str = "click", dry_run: bool = True) -> Dict[str, Any]:
-        # Hard safety guard: refuse live /dev/uinput unless host explicitly disabled dry_run!
         effective_dry_run = bool(dry_run) or bool(self.config.dry_run)
         rec = {
             "x": float(x),
@@ -166,13 +113,10 @@ class ArmsAdapter:
         }
 
     def close(self) -> None:
-        if self._eyes is not None:
-            try:
-                self._eyes.close()
-            except Exception:
-                pass
-            self._eyes = None
+        if self._owns_worker and self._worker is not None:
+            self._worker.close()
+            self._worker = None
 
 
-def create_plugin(config: SpotlessConfig) -> ArmsAdapter:
-    return ArmsAdapter(config)
+def create_plugin(config: SpotlessConfig, worker: Optional[WorkerClient] = None) -> ArmsAdapter:
+    return ArmsAdapter(config, worker=worker)

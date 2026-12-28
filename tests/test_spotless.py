@@ -104,6 +104,30 @@ class SpotlessHostTests(unittest.TestCase):
         self.assertIn("loaded_plugins", doc)
         self.assertTrue(doc["config"]["dry_run"])
 
+    def test_worker_protocol_roundtrip_and_stderr_isolation(self) -> None:
+        from spotless.worker_protocol import WorkerClient
+
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "fake_worker.py"
+            script.write_text(
+                "import json, sys\n"
+                "print('noisy banner to stdout', flush=True)\n"
+                "for line in sys.stdin:\n"
+                "    m = json.loads(line)\n"
+                "    if m.get('cmd') == 'shutdown':\n"
+                "        sys.stdout.write(json.dumps({'id': m['id'], 'result': {'ok': True}}) + '\\n'); sys.stdout.flush(); break\n"
+                "    sys.stdout.write(json.dumps({'id': m['id'], 'result': {'ok': True, 'echo': m.get('cmd')}}) + '\\n'); sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            wc = WorkerClient(sys.executable, str(script))
+            try:
+                r = wc.call("ping")
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["echo"], "ping")
+            finally:
+                wc.close()
+            self.assertFalse(wc.is_alive())
+
 
 if __name__ == "__main__":
     unittest.main()

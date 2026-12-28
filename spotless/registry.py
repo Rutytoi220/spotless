@@ -6,8 +6,10 @@ import importlib.metadata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from pathlib import Path
 from spotless.config import SpotlessConfig, load_config
 from spotless.contracts import MemoryPlugin, ReasoningPlugin, VisionMotorPlugin
+from spotless.worker_protocol import WorkerClient
 
 ENTRY_POINT_GROUP = "spotless.plugins"
 
@@ -20,6 +22,7 @@ class PluginRegistry:
     arms: Optional[VisionMotorPlugin] = None
     latent: Optional[ReasoningPlugin] = None
     memory: Optional[MemoryPlugin] = None
+    shared_worker: Optional[WorkerClient] = None
     errors: Dict[str, str] = field(default_factory=dict)
     active_mode: str = "motor"
 
@@ -38,12 +41,30 @@ class PluginRegistry:
             raise ValueError(f"Unsupported mode: {mode!r} (expected 'motor' or 'reason')")
         prev = self.active_mode
         self.active_mode = mode
+        if self.shared_worker is not None and self.shared_worker.is_alive():
+            res = self.shared_worker.call("swap_mode", {"mode": mode})
+            if res.get("ok"):
+                return res
         return {
             "previous_mode": prev,
             "active_mode": self.active_mode,
             "zero_reload": (self.arms is not None and self.latent is not None),
             "tier": self.config.tier,
         }
+
+    def close(self) -> None:
+        if self.shared_worker is not None:
+            self.shared_worker.close()
+        if self.arms is not None and hasattr(self.arms, "close"):
+            try:
+                self.arms.close()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        if self.latent is not None and hasattr(self.latent, "close"):
+            try:
+                self.latent.close()  # type: ignore[attr-defined]
+            except Exception:
+                pass
 
     def status(self) -> Dict[str, Any]:
         return {
@@ -79,15 +100,32 @@ def discover_entry_points() -> Dict[str, Callable[..., Any]]:
 
 
 def load_registry(config: Optional[SpotlessConfig] = None) -> PluginRegistry:
-    """Load requested plugins cleanly; never crashes if an optional plugin is absent."""
+    """Load requested plugins cleanly; shares ONE resident worker when both use the same venv."""
     cfg = config or load_config()
     reg = PluginRegistry(config=cfg)
     discovered = discover_entry_points()
 
+    shared_worker: Optional[WorkerClient] = None
+    if (
+        "arms" in cfg.plugins
+        and "latent" in cfg.plugins
+        and cfg.arms_python
+        and cfg.arms_python == cfg.latent_python
+        and Path(cfg.arms_python).is_file()
+    ):
+        entry = str(Path(__file__).resolve().parent / "worker_entry.py")
+        env_extra = {
+            "SPOTLESS_TIER": cfg.tier,
+            "SPOTLESS_ARMS_PATH": cfg.arms_path or "",
+            "SPOTLESS_LATENT_PATH": cfg.latent_path or "",
+            "SPOTLESS_DRY_RUN": "1" if cfg.dry_run else "0",
+        }
+        shared_worker = WorkerClient(cfg.arms_python, entry, env_extra=env_extra)
+        reg.shared_worker = shared_worker
+
     for name in cfg.plugins:
         factory = discovered.get(name)
         if factory is None:
-            # Built-in fallback shim lookup (supports running from source without editable install)
             if name == "arms":
                 from spotless.adapters.arms import create_plugin as factory  # type: ignore[assignment]
             elif name == "latent":
@@ -96,7 +134,10 @@ def load_registry(config: Optional[SpotlessConfig] = None) -> PluginRegistry:
                 reg.errors[name] = f"unknown plugin '{name}'"
                 continue
         try:
-            plugin = factory(cfg)
+            if shared_worker is not None and name in ("arms", "latent"):
+                plugin = factory(cfg, worker=shared_worker)
+            else:
+                plugin = factory(cfg)
             if name == "arms":
                 reg.arms = plugin
             elif name == "latent":
