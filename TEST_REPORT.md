@@ -32,3 +32,8 @@
 3. `pyproject.toml`: Pinned `mcp[cli]>=2,<3`.
 4. `spotless/worker_entry.py`: Fixed `StreamingEyes.latest_full_frame()` `(arr, meta)` tuple ordering (previously raised numpy truth-value error).
 5. `tests/test_spotless.py`: Added `test_worker_protocol_roundtrip_and_stderr_isolation` (CPU-only, ignores noisy stdout lines).
+
+## v5 Bridge Update (`feat/arms-v5-bridge`)
+- **SHM warm capture:** `worker_entry.py` now calls `StreamingEyes(...).start()` — warm `capture` dropped **`786.9 ms` (`grim_png`) → `5.31 ms` (`wlr_screencopy_shm`, 148× faster)**.
+- **500-tick live `Qwen3.5-2B` soak:** **`alloc=4233.7 MB`, `res=4352.0 MB`, `peak=4304.5 MB`, `nvsmi=4499 MB`** — **`0.0 MB` drift from tick 50 → 500** (`p50=3.29 ms`, `p95=82.87 ms`, `p99=92.06 ms`, `nvsmi_after=11 MiB`).
+- Fixed `capture_backend` reporting label to use `eyes.backend`.

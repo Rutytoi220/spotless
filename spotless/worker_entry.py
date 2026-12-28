@@ -74,7 +74,10 @@ class SpotlessWorker:
         if self._eyes is None:
             from spotless_arms.capture.streaming_eyes import StreamingEyes
 
-            self._eyes = StreamingEyes(prefer_shm=True, width=1920, height=1080)
+            self._eyes = StreamingEyes(prefer_shm=True, width=1920, height=1080).start()
+            # Give the wlr-screencopy SHM daemon a tiny window to publish its first frame
+            if getattr(self._eyes, "backend", "") == "wlr_screencopy_shm":
+                time.sleep(0.05)
         return self._eyes
 
     def _ensure_model(self) -> None:
@@ -165,7 +168,7 @@ class SpotlessWorker:
             eyes = self._ensure_eyes()
             # Trigger a brief poll or grim fallback if no SHM frame yet
             lf = eyes.latest_full_frame()
-            backend = "shm" if getattr(eyes, "_use_shm", False) else "synthetic"
+            backend = str(getattr(eyes, "backend", "shm"))
             if lf is None:
                 import numpy as np
                 from PIL import Image
