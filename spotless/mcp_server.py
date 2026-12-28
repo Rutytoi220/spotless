@@ -107,11 +107,14 @@ def build_tool_specs(reg: PluginRegistry) -> Dict[str, Callable[..., Dict[str, A
 
 
 def create_fastmcp_server(config: Optional[SpotlessConfig] = None) -> Any:
-    """Create an official FastMCP server registering all enabled tools dynamically."""
-    from mcp.server.fastmcp import FastMCP  # lazy import!
+    """Create an official MCP server (supports both mcp 2.x MCPServer and mcp 1.x FastMCP)."""
+    try:
+        from mcp.server.mcpserver import MCPServer as ServerCls  # mcp 2.x
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP as ServerCls  # mcp 1.x
 
     reg = load_registry(config)
-    mcp = FastMCP("spotless")
+    mcp = ServerCls("spotless")
     for name, fn in build_tool_specs(reg).items():
         mcp.tool(name=name)(fn)
     return mcp

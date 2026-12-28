@@ -6,7 +6,7 @@
     "servers": {
       "spotless": {
         "type": "local",
-        "command": ["uvx", "--from", "git+https://github.com/Rutytoi220/spotless.git", "spotless", "serve-mcp"],
+        "command": ["uvx", "--from", "spotless[mcp] @ git+https://github.com/Rutytoi220/spotless.git", "spotless", "serve-mcp"],
         "environment": {
           "SPOTLESS_PLUGINS": "arms,latent",
           "SPOTLESS_TIER": "2b",

@@ -75,14 +75,25 @@ def load_config(config_path: Optional[Path] = None) -> SpotlessConfig:
     else:
         dry_run = bool(spot.get("dry_run", True))
 
+    arms_path = os.environ.get("SPOTLESS_ARMS_PATH") or (str(spot["arms_path"]) if spot.get("arms_path") else _default_repo_path("spotless-arms"))
+    latent_path = os.environ.get("SPOTLESS_LATENT_PATH") or (str(spot["latent_path"]) if spot.get("latent_path") else _default_repo_path("spotless-latent-engine"))
+
+    # Auto-resolve dual-transformers venv split when not explicitly overridden
+    auto_venv = None
+    if arms_path:
+        vdir = ".venv" if tier == "legacy" else ".venv-qwen35"
+        cand_py = Path(arms_path) / vdir / "bin" / "python"
+        if cand_py.is_file():
+            auto_venv = str(cand_py)
+
     return SpotlessConfig(
         plugins=plugins,
         tier=tier,
         dry_run=dry_run,
-        arms_path=os.environ.get("SPOTLESS_ARMS_PATH") or (str(spot["arms_path"]) if spot.get("arms_path") else _default_repo_path("spotless-arms")),
-        latent_path=os.environ.get("SPOTLESS_LATENT_PATH") or (str(spot["latent_path"]) if spot.get("latent_path") else _default_repo_path("spotless-latent-engine")),
-        arms_python=os.environ.get("SPOTLESS_ARMS_PYTHON") or (str(spot["arms_python"]) if spot.get("arms_python") else None),
-        latent_python=os.environ.get("SPOTLESS_LATENT_PYTHON") or (str(spot["latent_python"]) if spot.get("latent_python") else None),
+        arms_path=arms_path,
+        latent_path=latent_path,
+        arms_python=os.environ.get("SPOTLESS_ARMS_PYTHON") or (str(spot["arms_python"]) if spot.get("arms_python") else auto_venv),
+        latent_python=os.environ.get("SPOTLESS_LATENT_PYTHON") or (str(spot["latent_python"]) if spot.get("latent_python") else auto_venv),
         motor_ckpt=os.environ.get("SPOTLESS_MOTOR_CKPT") or (str(spot["motor_ckpt"]) if spot.get("motor_ckpt") else None),
         reason_ckpt=os.environ.get("SPOTLESS_REASON_CKPT") or (str(spot["reason_ckpt"]) if spot.get("reason_ckpt") else None),
         socket_path=os.environ.get("SPOTLESS_SOCKET") or str(spot.get("socket_path", "")),
