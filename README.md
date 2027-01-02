@@ -52,3 +52,9 @@ See [`integrations/opencode/`](integrations/opencode/) for V2 (`opencode.v2.json
 
 ## License
 MIT
+
+## One-Line Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Rutytoi220/spotless/feat/arms-v6-bridge/install.sh | bash
+```
